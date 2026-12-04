@@ -49,13 +49,25 @@
 #       While the responder reads a big file nothing arrives, so on a
 #       terminal "hashing <path>" shows on stderr (not under -q).
 #
-#       -r/-1/-a/-f are subcommand-local flags, parsed after the subcommand
-#       name (not before, like -s/-k/-T/-t above) - ls/get/put/hash each run
-#       their own getopts pass on their own argv. A literal "--" there
-#       forces everything after it to be read as a positional argument,
-#       never a flag - e.g. `ls -- -oddly-named-file` for a remote file
-#       that actually starts with a dash. -q is accepted in both places,
-#       before the subcommand (next to -t) or after it (next to -r/-f).
+#       Where an option may stand: anywhere on the command line, up to a
+#       "--". The line is read in one pass, so `get things -f` and
+#       `get -f things` are the same command, and so are `-s blah get things`
+#       and `get things -s blah`. A word that starts with a dash and has more
+#       after it is a cluster of options (-rf, -qs secret, -t30); every other
+#       word - a lone "-" too - is an operand, and the first operand is the
+#       subcommand. A literal "--" ends the options: every word after it is
+#       an operand, a dash or not - `ls -- -oddly-named-file` for a remote
+#       file that starts with a dash, `get things -- -f` to save things into
+#       a local file called -f. Which letters are valid where:
+#         -l                    before the subcommand only (server mode)
+#         -r -1 -a -f           after the subcommand only: its own flags
+#                               (`-r ls` is an error)
+#         -s -k -T -t -q -h     anywhere
+#       An unknown option (a long one, --force, too), an option without its
+#       value, and -a with any subcommand but ls are EINVAL, before anything
+#       is sent. The PowerShell client does the same: its parameter binder
+#       takes the options anywhere (see its header for the one place it
+#       cannot take "--").
 #
 #   gs-transfer.sh -h
 #       Prints the usage to stdout and exits 0 (a usage *error* prints it
@@ -1619,25 +1631,70 @@ usage() {
 	exit "$EINVAL"
 }
 
+# The whole command line is read in one pass, and an option is recognized wherever it stands, up to a "--":
+#   gs-transfer -s blah get things -f        -f is the flag and things the operand, as in  get -f things
+# A word that starts with a dash and has more after it is a cluster of options (-rf, -qs secret, -t30); every other word is an
+# operand (a bare "-" too); the first operand is the command, the rest are its own. A lone "--" ends the options: every word
+# after it is an operand, a dash or not (`get things -- -f` saves things as a file called -f). Which options are valid depends on
+# which side of the command they stand: -l (server mode) only before it, the command's own flags (-r -1 -a -f) only after it;
+# the connection options (-s -k -T -t), -q and -h anywhere. (getopts is not used: it stops at the first operand.)
 LISTEN=0
 SECRET=""
 SECFILE=""
 USE_TOR=0
 TIMEOUT=30
-while getopts ":lqs:k:Tt:h" opt; do
-	case "$opt" in
-		h) print_usage; exit 0 ;;
-		l) LISTEN=1 ;;
-		q) QUIET=1 ;;
-		s) SECRET="$OPTARG" ;;
-		k) SECFILE="$OPTARG" ;;
-		T) USE_TOR=1 ;;
-		t) TIMEOUT="$OPTARG" ;;
-		:) usage "option -$OPTARG needs a value" ;;
-		*) usage "unknown option: -$OPTARG" ;;
-	esac
+RECURSIVE=0
+SHOW_FULL_PATH=0
+LIST_ALL=0
+FORCE=0
+OPERANDS=()
+while (( $# )); do
+	opt_word=$1; shift
+	if [[ "$opt_word" == -- ]]; then
+		OPERANDS+=("$@")
+		break
+	fi
+	if [[ "$opt_word" == --* ]]; then
+		usage "unknown option${OPERANDS[0]+ for ${OPERANDS[0],,}}: $opt_word"
+	fi
+	if [[ "$opt_word" != -?* ]]; then
+		OPERANDS+=("$opt_word")
+		continue
+	fi
+	opt_rest=${opt_word#-}
+	while [[ -n "$opt_rest" ]]; do
+		opt_ch=${opt_rest:0:1}
+		opt_rest=${opt_rest:1}
+		if (( ${#OPERANDS[@]} )); then opt_valid=hqskTtr1af; else opt_valid=hqskTtl; fi
+		[[ "$opt_valid" == *"$opt_ch"* ]] || usage "unknown option${OPERANDS[0]+ for ${OPERANDS[0],,}}: -$opt_ch"
+		case "$opt_ch" in
+			h) print_usage; exit 0 ;;
+			l) LISTEN=1 ;;
+			q) QUIET=1 ;;
+			T) USE_TOR=1 ;;
+			r) RECURSIVE=1 ;;
+			1) SHOW_FULL_PATH=1 ;;
+			a) LIST_ALL=1 ;;
+			f) FORCE=1 ;;
+			s|k|t)
+				# the value is what is left of this word (-t30), else the next word (-t 30)
+				if [[ -n "$opt_rest" ]]; then
+					opt_val=$opt_rest opt_rest=""
+				elif (( $# )); then
+					opt_val=$1; shift
+				else
+					usage "option -$opt_ch needs a value"
+				fi
+				case "$opt_ch" in
+					s) SECRET=$opt_val ;;
+					k) SECFILE=$opt_val ;;
+					t) TIMEOUT=$opt_val ;;
+				esac
+				;;
+		esac
+	done
 done
-shift $((OPTIND - 1))
+set -- ${OPERANDS[@]+"${OPERANDS[@]}"}
 [[ "$TIMEOUT" =~ ^[0-9]+$ ]] && (( 10#$TIMEOUT > 0 )) || usage "-t needs a whole number of seconds greater than 0, not '$TIMEOUT'"
 
 if [[ "$LISTEN" == "1" ]]; then
@@ -1686,30 +1743,9 @@ cmd="${1:-}"
 cmd="${cmd,,}"
 shift
 
-# -r/-1/-a are subcommand-local flags (ls/get/put for -r, ls only for -1 and -a) -
-# parsed one level down from the global getopts above, now that $@ is
-# just this subcommand's own argv. OPTIND must be reset to 1 first -
-# getopts doesn't do that automatically between calls, and without it
-# this would resume from the global loop's stale index instead of
-# starting over on the new $@. A bare "--" here is handled by getopts
-# itself for free, same as above - it stops option parsing, so a
-# dash-prefixed path (e.g. "-foo") can still be passed as "-- -foo".
-RECURSIVE=0
-SHOW_FULL_PATH=0
-LIST_ALL=0
-FORCE=0
-OPTIND=1
-while getopts ":r1afq" opt; do
-	case "$opt" in
-		r) RECURSIVE=1 ;;
-		1) SHOW_FULL_PATH=1 ;;
-		a) LIST_ALL=1 ;;
-		f) FORCE=1 ;;
-		q) QUIET=1 ;;
-		*) usage "unknown option for $cmd: -$OPTARG" ;;
-	esac
-done
-shift $((OPTIND - 1))
+# -r/-1/-a/-f are the command's own flags (-r for ls/get/put/hash, -1 and -a for ls, -f for get/put); the pass over the command
+# line above has read them, and left $@ as just this command's operands. -1/-r/-f are not checked against the command (the
+# ones that do not use a flag ignore it); -a is, because it changes what a listing shows.
 [[ "$LIST_ALL" == "0" || "$cmd" == "ls" ]] || usage "-a lists the names that start with a dot: it is for ls only"
 
 # Usage errors and unusable local operands are settled here, before

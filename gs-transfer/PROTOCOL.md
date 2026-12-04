@@ -873,7 +873,7 @@ failure `errno.h` can't describe, so there is no private numbering.
 | errno          | status | when |
 |----------------|--------|------|
 | `EAGAIN`       | 11  | **run the same command again.** The responder had been answering, and then the connection reset or stalled - mid-transfer or between requests. Nothing is wrong with the request; a transfer cut short keeps its partial (the summary says how far it got), and running the same command again resumes it (one that had finished is skipped). The message says what actually happened (`timed out (no data moved for 300s) while receiving data`, `lost connection ... (gs-netcat exited 203)`); also what a responder's `ERR incomplete` means, and a file that changed underneath a `put` while it was being set up or installed (the message says which; nothing was replaced) |
-| `EINVAL`       | 22  | a bad option (`-a` with any command but `ls`), unknown subcommand, a missing or surplus operand or a malformed number (nothing was sent); the responder's `ERR invalid path`; a name this client can't store - one a responder lists, or the local destination typed on the command line (see **Names are bytes**) |
+| `EINVAL`       | 22  | a bad option (POSIX client: an unknown one, or one without its value; both clients: `-a` with any command but `ls`), unknown subcommand, a missing or surplus operand or a malformed number (nothing was sent); the responder's `ERR invalid path`; a name this client can't store - one a responder lists, or the local destination typed on the command line (see **Names are bytes**) |
 | `ENOENT`       | 2   | nothing there: a local source, a remote path (`ERR not found`), a `get` or `hash` glob that matches no file, or `gs-netcat` itself |
 | `EISDIR`       | 21  | a directory where a file is needed: `put <dir>` without `-r`, `hash <dir>` without `-r`, a `get`/`put` whose destination is an existing directory (the move would put the file *inside* it), `ERR is a directory` |
 | `ENOTDIR`      | 20  | a file where a directory is needed: a destination whose parent is a file, `ERR not a directory` |
@@ -1463,8 +1463,8 @@ differs ...`, `<dest> not replaced ...`, the `warning:` about a copy that will
 be finished but not installed, the `warning:` about a symbolic link `put -r`
 skipped), the `get/put interrupted` summaries, the `N
 name(s) skipped` and `N file(s) not copied` summaries and all of stdout are
-kept. The bash client takes `-q` before the subcommand (next
-to `-t`) or after it (next to `-r`/`-f`).
+kept. `-q` may stand anywhere an option may (see **Options and
+operands**).
 
 **The progress meter.** While the data of a `get`/`put` moves - and only
 when stderr is a terminal and `-q` is not given - one line on stderr is
@@ -1545,14 +1545,35 @@ this client actually uses now.
   `put -r` skips the ones it meets, with a warning, and `get -r` never sees the
   responder's.
 
-On the POSIX client, `-r`/`-1`/`-a` are parsed after the subcommand name
-(`ls -r`, not `-r ls`) via that subcommand's own `getopts` pass, so a
-literal `--` there (e.g. `ls -- -oddly-named-file`) forces everything
-after it to be read as a positional path argument rather than an
-option - the usual way to reach a remote file whose name itself starts
-with `-`. PowerShell's client has no equivalent sentinel (its parameter
-binder doesn't enforce flag-before-positional ordering in the first
-place, but also has nothing for a `-`-prefixed path either).
+**Options and operands.** Both clients read an option wherever it stands on
+the command line, up to a `--`: `get things -f` and `get -f things` are the
+same command, and so are `-s secret get things` and `get things -s secret`.
+Every other word is an operand, and the first operand is the subcommand. A
+lone `--` ends the options: every word after it is an operand, a leading dash
+or not - the usual way to reach a remote file whose name itself starts with
+`-` (`get -- -oddly-named-file`), or to give a local name that does (`get
+things -- -f` saves `things` into a file called `-f`; `-- get things -f` does
+the same, the barrier covers the subcommand too). Where an option may stand
+depends on what it is: `-l` (server mode) only before the subcommand, a
+subcommand's own flags (`-r`, `-1`, `-a`, `-f`) only after it (`-r ls` is an
+error), and the connection options (`-s`, `-k`, `-T`, `-t`), `-q` and `-h`
+anywhere.
+
+The POSIX client does this itself, in one pass over its arguments, and takes
+single-letter options that share a word (`-rf`, `-qs secret`, `-t30`). An option
+that does not exist, one missing its value, and a word that starts with two
+dashes (there are no long options) are `EINVAL` there, before anything is sent.
+The PowerShell client leaves the reading to PowerShell's parameter binder, which
+also takes every option anywhere, and takes `--` the same way when the script is
+run from a prompt or with `-Command`. Under `powershell -File` the host rejects
+a `--` argument before the script runs (`parameter name '' is ambiguous`, status
+1), so there a name that starts with a dash is written `.\-name` (a local path)
+or `./-name` (a remote one - a bare `.` component is allowed, see **Path
+rules**). The binder does not take options that share a word (write `-r -f`);
+an option missing its value is its own error (`Missing an argument for
+parameter`, status 1); and a word with a leading dash that names no parameter is
+not refused - it counts as an operand and is otherwise ignored (`pwd x -rf`
+fails only because that is two operands, `get a -rf` is a plain `get a`).
 
 ### Trailing-slash destination rule (matches `rsync -r`)
 

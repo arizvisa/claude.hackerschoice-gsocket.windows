@@ -93,14 +93,14 @@
 # refusals, the interrupted-transfer summaries and all of stdout stay.
 #
 # Every parameter also has a single-letter alias matching the POSIX
-# script's getopts flag (-l/-s/-k/-T/-r/-1/-a/-f/-q... i.e. -FullPath, -All, -Force, -Quiet), so the two
+# script's option letter (-l/-s/-k/-T/-r/-1/-a/-f/-q... i.e. -FullPath, -All, -Force, -Quiet), so the two
 # are driven identically where PowerShell's own parameter-binding allows
 # it. -Timeout
 # has no such alias: PowerShell resolves parameter aliases
 # case-insensitively, so a "t" alias on -Timeout would collide with -Tor's
 # "T" (both normalize to the same key) and PowerShell throws an ambiguous-
 # parameter error on every invocation, not just ones that actually use
-# either flag - bash's getopts can tell -t/-T apart by case, PowerShell's
+# either flag - bash tells -t/-T apart by case, PowerShell's
 # binder can't. Use -Timeout spelled out.
 #
 # get/put take independent local and remote paths (sftp/scp-style) - the
@@ -128,18 +128,28 @@
 # leave dot-names out (a staging file is not something to download), and every
 # other command refuses it.
 #
-# -Recursive/-FullPath/-All are shown above after the subcommand, to match
-# ../posix/gs-transfer.sh's own getopts-enforced ordering there - but
-# PowerShell's own parameter binder doesn't actually enforce that: it
-# resolves named/aliased tokens wherever they appear and fills Command/
-# Arg1/Arg2 positionally from whatever's left, so `get -r remote local`
-# and `get remote local -Recursive` bind identically either way. There
-# is also no "--" end-of-options sentinel here, unlike the POSIX
-# script - "--" isn't special to this script's own parameter binding
-# (PowerShell's "--%" stop-parsing operator only applies when calling a
-# native executable, not this script's own declared parameters), so a
-# remote/local path that itself starts with "-" has no literal escape
-# on this side yet.
+# Where an option may stand: anywhere. PowerShell's own parameter binder
+# resolves named/aliased tokens wherever they appear and fills Command/Arg1/Arg2
+# positionally from whatever is left, so `get -r remote local`, `get remote local
+# -Recursive` and `-Secret blah get things -Force` bind alike - the POSIX script
+# reads its command line the same way (one pass, options anywhere up to a "--";
+# see its header), which is why the examples above show the options after the
+# subcommand and the connection options before it. A lone "--" ends the
+# parameters at a prompt and under -Command: the binder consumes it, and every
+# word after it is an operand, a dash or not - `get things -- -f` saves things
+# into a local file called -f. That is the binder's own doing, not this script's
+# (PowerShell's "--%" is for native executables only). Three limits, all measured
+# on Windows PowerShell 5.1:
+#  - powershell -File passes "--" to the binder as a parameter named '' and fails
+#    before any of this script runs ("... the parameter name '' is ambiguous",
+#    status 1): nothing here can intercept it. Under -File a name that starts with
+#    a dash is written .\-name locally; on the remote side ./-name - a bare "."
+#    path component is legal (../PROTOCOL.md, "Path rules").
+#  - Single-letter options do not bundle (-rf is one unknown word, not -r -f), and
+#    -Timeout has no -t alias (see above).
+#  - A word with a leading dash that names no parameter is not refused: it lands
+#    in $ExtraArgs, counts as an operand and is otherwise ignored - where the
+#    POSIX script says "unknown option".
 #
 # get/put resume automatically whenever an interrupted attempt left a
 # usable partial behind - no flag needed. See ../PROTOCOL.md's
@@ -802,7 +812,7 @@ function Get-ExecErrno($ex) {
 
 # Single source of truth for usage text - mirrors ../posix/gs-transfer.sh's
 # own usage() (same two lines, same content, just PowerShell's parameter
-# names in place of getopts flags) - called whenever the command verb is
+# names in place of the single-letter options) - called whenever the command verb is
 # missing or unrecognized, and for an explicit -Help, instead of each call
 # site keeping its own (previously out-of-sync) copy. Goes to stderr (after
 # the reason, if one is given) unless -Stdout: an explicit -Help is a
