@@ -1300,6 +1300,14 @@ gs_net_connect(GS *gsocket)
 	{
 		struct gs_sox *sox = &gsocket->net.sox[i];
 
+		/* Called again after GS_accept() handed one slot to the application: only that slot has no
+		 * socket. The others are connected, connecting or waiting to re-connect (the heartbeat does that).
+		 * Connecting them again sends a second LISTEN on a registered connection, which the GSRN
+		 * answers with "Protocol error (5)" - for a listener with a backlog above 1 (gs-tunnel).
+		 */
+		if (sox->fd >= 0)
+			continue;
+
 		ret = gs_net_connect_new_socket(gsocket, sox);
 
 		if (ret != GS_SUCCESS)
